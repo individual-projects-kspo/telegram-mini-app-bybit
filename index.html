@@ -133,24 +133,137 @@
       });
     </script>
     <script>
+      const SETTINGS_URL = "https://ubsbot.vinu.com.tr/monitor/settings";
+      const INPUT_CLASS =
+        "w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-xl text-lg font-medium text-white placeholder-gray-400 focus:bg-gray-600 focus:border-blue-500 focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all duration-200 appearance-none";
+
+      // The backend sends the settings schema; the form is rendered from it so every
+      // alert setting added on the server shows up here without a Mini App change.
+      let settingsSchema = [];
+
+      function createElement(tag, className, text) {
+        const element = document.createElement(tag);
+        if (className) element.className = className;
+        if (text !== undefined) element.textContent = text;
+        return element;
+      }
+
+      function renderNumberField(field, value) {
+        const wrapper = createElement("div");
+        const label = createElement(
+          "label",
+          "block text-sm font-medium text-gray-300 mb-2",
+          field.label,
+        );
+        label.htmlFor = `setting-${field.key}`;
+
+        const inputWrapper = createElement("div", "relative");
+        const input = createElement("input", INPUT_CLASS);
+        input.type = "number";
+        input.id = `setting-${field.key}`;
+        input.dataset.key = field.key;
+        input.inputMode = "decimal";
+        if (field.min !== undefined) input.min = field.min;
+        if (field.max !== undefined) input.max = field.max;
+        input.step = field.step ?? "any";
+        input.value = value ?? "";
+        input.style.cssText = "-webkit-appearance: none; -moz-appearance: textfield";
+        inputWrapper.appendChild(input);
+
+        if (field.unit) {
+          const unit = createElement(
+            "div",
+            "absolute inset-y-0 right-0 flex items-center pr-4 pointer-events-none",
+          );
+          unit.appendChild(createElement("span", "text-gray-400 font-medium", field.unit));
+          inputWrapper.appendChild(unit);
+        }
+
+        wrapper.append(
+          label,
+          inputWrapper,
+          createElement("p", "mt-2 text-sm text-gray-400", field.help || ""),
+        );
+        return wrapper;
+      }
+
+      function renderBooleanField(field, value) {
+        const wrapper = createElement("div");
+        const row = createElement("label", "flex items-center justify-between gap-4 cursor-pointer");
+        row.htmlFor = `setting-${field.key}`;
+        row.appendChild(createElement("span", "text-sm font-medium text-gray-300", field.label));
+
+        const input = createElement("input", "w-6 h-6 accent-blue-600");
+        input.type = "checkbox";
+        input.id = `setting-${field.key}`;
+        input.dataset.key = field.key;
+        input.checked = Boolean(value);
+        row.appendChild(input);
+
+        wrapper.append(row, createElement("p", "mt-2 text-sm text-gray-400", field.help || ""));
+        return wrapper;
+      }
+
+      function renderSettingsForm(schema, settings) {
+        const container = document.getElementById("settingsFields");
+        container.replaceChildren();
+
+        const groups = new Map();
+        for (const field of schema) {
+          if (!groups.has(field.group)) groups.set(field.group, []);
+          groups.get(field.group).push(field);
+        }
+
+        for (const [group, fields] of groups) {
+          const section = createElement("div", "space-y-4");
+          section.appendChild(
+            createElement(
+              "h3",
+              "text-xs font-semibold text-blue-400 uppercase tracking-wide pt-2 border-t border-gray-700",
+              group,
+            ),
+          );
+          for (const field of fields) {
+            section.appendChild(
+              field.type === "boolean"
+                ? renderBooleanField(field, settings[field.key])
+                : renderNumberField(field, settings[field.key]),
+            );
+          }
+          container.appendChild(section);
+        }
+      }
+
+      function readSettingsForm() {
+        const update = {};
+        for (const field of settingsSchema) {
+          const input = document.getElementById(`setting-${field.key}`);
+          if (!input) continue;
+          if (field.type === "boolean") {
+            update[field.key] = input.checked;
+          } else if (input.value !== "") {
+            update[field.key] = Number(input.value);
+          }
+        }
+        return update;
+      }
+
+      function showSaveError(text) {
+        const element = document.getElementById("saveError");
+        element.textContent = text || "";
+        element.classList.toggle("hidden", !text);
+      }
+
       // API'den ayarları çek ve formu doldur
       async function loadSettings() {
         try {
-          const response = await apiFetch(
-            "https://ubsbot.vinu.com.tr/monitor/settings",
-          );
+          const response = await apiFetch(SETTINGS_URL);
           const data = await response.json();
 
           if (data.success && data.settings) {
             const settings = data.settings;
-
-            // Form alanlarını doldur
-            document.getElementById("positionThreshold").value =
-              settings.positionValueThreshold || "";
-            document.getElementById("imThreshold").value =
-              settings.imThreshold || "";
-            document.getElementById("interval").value =
-              settings.intervalTime || "";
+            settingsSchema = (data.schema && data.schema.fields) || [];
+            renderSettingsForm(settingsSchema, settings);
 
             // Status indicator güncelle
             updateStatusIndicator(settings.isRunning);
@@ -213,27 +326,16 @@
           button.disabled = true;
           button.classList.add("opacity-50");
 
-          // Form verilerini al
-          const positionThreshold =
-            document.getElementById("positionThreshold").value;
-          const imThreshold = document.getElementById("imThreshold").value;
-          const interval = document.getElementById("interval").value;
+          showSaveError("");
 
           // API'ye POST isteği gönder
-          const response = await apiFetch(
-            "https://ubsbot.vinu.com.tr/monitor/settings",
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                imThreshold: parseFloat(imThreshold) || 0,
-                positionValueThreshold: parseFloat(positionThreshold) || 0,
-                intervalTime: parseInt(interval) || 0,
-              }),
+          const response = await apiFetch(SETTINGS_URL, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
             },
-          );
+            body: JSON.stringify(readSettingsForm()),
+          });
 
           const data = await response.json();
 
@@ -255,10 +357,15 @@
               loadSettings();
             }, 2000);
           } else {
-            throw new Error(data.message || "Kayıt başarısız");
+            throw new Error(
+              data.message ||
+                (Array.isArray(data.details) && data.details.join(", ")) ||
+                "Kayıt başarısız",
+            );
           }
         } catch (error) {
           console.error("Ayarlar kaydedilirken hata:", error);
+          showSaveError(error.message);
 
           // Hata durumu
           button.textContent = "Hata!";
@@ -555,92 +662,8 @@
 
         <div class="p-4">
           <form class="space-y-4">
-            <div>
-              <label
-                for="positionThreshold"
-                class="block text-sm font-medium text-gray-300 mb-2"
-              >
-                Position Value Threshold
-              </label>
-              <div class="relative">
-                <input
-                  type="number"
-                  id="positionThreshold"
-                  name="positionThreshold"
-                  placeholder="0.00"
-                  step="0.01"
-                  min="0"
-                  class="w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-xl text-lg font-medium text-white placeholder-gray-400 focus:bg-gray-600 focus:border-blue-500 focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all duration-200 appearance-none"
-                  style="-webkit-appearance: none; -moz-appearance: textfield"
-                />
-                <div
-                  class="absolute inset-y-0 right-0 flex items-center pr-4 pointer-events-none"
-                >
-                  <span class="text-gray-400 font-medium">USDT</span>
-                </div>
-              </div>
-              <p class="mt-2 text-sm text-gray-400">
-                Minimum pozisyon değeri eşiği belirleyiniz
-              </p>
-            </div>
-
-            <div>
-              <label
-                for="imThreshold"
-                class="block text-sm font-medium text-gray-300 mb-2"
-              >
-                IM Threshold
-              </label>
-              <div class="relative">
-                <input
-                  type="number"
-                  id="imThreshold"
-                  name="imThreshold"
-                  placeholder="0.00"
-                  step="0.01"
-                  min="0"
-                  class="w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-xl text-lg font-medium text-white placeholder-gray-400 focus:bg-gray-600 focus:border-blue-500 focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all duration-200 appearance-none"
-                  style="-webkit-appearance: none; -moz-appearance: textfield"
-                />
-                <div
-                  class="absolute inset-y-0 right-0 flex items-center pr-4 pointer-events-none"
-                >
-                  <span class="text-gray-400 font-medium">USDT</span>
-                </div>
-              </div>
-              <p class="mt-2 text-sm text-gray-400">
-                Initial Margin eşik değerini belirleyiniz
-              </p>
-            </div>
-
-            <div>
-              <label
-                for="interval"
-                class="block text-sm font-medium text-gray-300 mb-2"
-              >
-                Interval
-              </label>
-              <div class="relative">
-                <input
-                  type="number"
-                  id="interval"
-                  name="interval"
-                  placeholder="60000"
-                  step="1"
-                  min="1"
-                  class="w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-xl text-lg font-medium text-white placeholder-gray-400 focus:bg-gray-600 focus:border-blue-500 focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all duration-200 appearance-none"
-                  style="-webkit-appearance: none; -moz-appearance: textfield"
-                />
-                <div
-                  class="absolute inset-y-0 right-0 flex items-center pr-4 pointer-events-none"
-                >
-                  <span class="text-gray-400 font-medium">ms</span>
-                </div>
-              </div>
-              <p class="mt-2 text-sm text-gray-400">
-                Alarm kontrol aralığını belirleyiniz
-                <span class="text-orange-400">(min 60000ms)</span>
-              </p>
+            <div id="settingsFields" class="space-y-6">
+              <p class="text-sm text-gray-400">Ayarlar yükleniyor...</p>
             </div>
 
             <button
@@ -650,6 +673,7 @@
             >
               Kaydet
             </button>
+            <p id="saveError" class="hidden text-sm text-red-400"></p>
           </form>
         </div>
       </div>
